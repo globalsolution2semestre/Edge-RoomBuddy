@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RoomBuddy Dashboard</title>
+
+    <!-- Biblioteca para gerar gráficos -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <style>
+        /* Estilos básicos da página e dos cards de status */
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #f4f4f9;
+            color: #333;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1200px;
+            margin: auto;
+            background: #fff;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
+        }
+        h1 {
+            color: #007bff;
+            text-align: center;
+            margin-bottom: 30px;
+        }
+        .status-box {
+            display: flex;
+            justify-content: space-around;
+            margin-bottom: 30px;
+            flex-wrap: wrap;
+        }
+        .status-item {
+            background: #e9ecef;
+            padding: 15px;
+            border-radius: 6px;
+            text-align: center;
+            min-width: 200px;
+            margin: 10px;
+            flex-grow: 1;
+        }
+        .status-item h2 {
+            margin-top: 0;
+            font-size: 1.2em;
+            color: #495057;
+        }
+        .status-value {
+            font-size: 2em;
+            font-weight: bold;
+            color: #007bff;
+        }
+        .chart-container {
+            margin-bottom: 40px;
+            padding: 20px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            background: #fff;
+        }
+        .control-panel {
+            text-align: center;
+            margin-top: 30px;
+        }
+        .control-panel button {
+            padding: 10px 20px;
+            margin: 5px;
+            font-size: 1em;
+            cursor: pointer;
+            border: none;
+            border-radius: 5px;
+            color: white;
+        }
+        .control-panel .btn-on { background-color: #28a745; }
+        .control-panel .btn-off { background-color: #dc3545; }
+
+        /* Indicador de status MQTT (verdinho = ok, vermelho = off) */
+        .status-indicator {
+            display: inline-block;
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            margin-left: 10px;
+            animation: pulse 2s infinite;
+        }
+        .status-online {
+            background-color: #28a745;
+            box-shadow: 0 0 5px #28a745;
+        }
+        .status-offline {
+            background-color: #dc3545;
+            box-shadow: 0 0 5px #dc3545;
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="container">
+
+        <!-- Cabeçalho com status MQTT -->
+        <div class="header">
+            <h1>RoomBuddy - Dashboard de Monitoramento</h1>
+            <p style="font-size: 0.9em; margin-bottom: 5px;">
+                Status MQTT: <span id="mqtt-status">Conectando...</span>
+                <span id="status-indicator" class="status-indicator status-offline"></span>
+            </p>
+        </div>
+
+        <!-- Cards de status rápido -->
+        <div class="status-box">
+            <div class="status-item">
+                <h2>Status da Postura</h2>
+                <div id="posture-status" class="status-value">Carregando...</div>
+            </div>
+            <div class="status-item">
+                <h2>Pessoa na Cadeira</h2>
+                <div id="is-seated" class="status-value">Carregando...</div>
+            </div>
+            <div class="status-item">
+                <h2>Luminosidade</h2>
+                <div id="luminosity-status" class="status-value">Carregando...</div>
+            </div>
+            <div class="status-item">
+                <h2>Status dos LEDs</h2>
+                <div id="led-status" class="status-value">Carregando...</div>
+            </div>
+        </div>
+
+        <!-- Botões de controle manual -->
+        <div class="control-panel">
+            <h2>Controle Manual dos LEDs</h2>
+            <button class="btn-on" onclick="controlLed('ON')">Ligar LEDs</button>
+            <button class="btn-off" onclick="controlLed('OFF')">Desligar LEDs</button>
+        </div>
+
+        <!-- Gráficos -->
+        <div class="chart-container">
+            <h2>1. Distância e Postura (HC-SR04)</h2>
+            <p id="posture-feedback" style="text-align: center; font-weight: bold; font-size: 1.1em;">Aguardando dados...</p>
+            <canvas id="distanceChart"></canvas>
+        </div>
+
+        <div class="chart-container">
+            <h2>2. Pressão na Cadeira (Potenciômetro)</h2>
+            <p id="pressure-feedback" style="text-align: center; font-weight: bold; font-size: 1.1em;">Aguardando dados...</p>
+            <canvas id="pressureChart"></canvas>
+        </div>
+
+        <div class="chart-container">
+            <h2>3. Luminosidade do Ambiente (LDR)</h2>
+            <p id="luminosity-feedback" style="text-align: center; font-weight: bold; font-size: 1.1em;">Aguardando dados...</p>
+            <canvas id="luminosityChart"></canvas>
+        </div>
+    </div>
+
+    <script>
+        // Gráficos globais (mantidos para atualizações contínuas)
+        let distanceChart, pressureChart, luminosityChart;
+
+        // Busca os dados do backend Flask
+        function fetchData() {
+            fetch('/data')
+                .then(response => response.json())
+                .then(data => {
+                    updateConnectionStatus(data.mqtt_conectado);
+                    updateDashboard(data.latest);
+                    updateCharts(data.history);
+                })
+                .catch(error => console.error('Erro ao buscar dados:', error));
+        }
+
+        // Atualiza indicador de conexão MQTT
+        function updateConnectionStatus(isConnected) {
+            const statusElement = document.getElementById('mqtt-status');
+            const indicatorElement = document.getElementById('status-indicator');
+
+            if (isConnected) {
+                statusElement.textContent = 'Conectado';
+                indicatorElement.className = 'status-indicator status-online';
+            } else {
+                statusElement.textContent = 'Desconectado';
+                indicatorElement.className = 'status-indicator status-offline';
+            }
+        }
+
+        // Atualiza os valores exibidos nos cards e nas mensagens dos gráficos
+        function updateDashboard(latest) {
+            const posture = latest.posture;
+            const luminosity = latest.luminosity;
+
+            const postureStatusText = posture.posture ? posture.posture.replace('_', ' ') : 'N/D';
+
+            // Texto da postura
+            document.getElementById('posture-status').textContent = postureStatusText;
+            document.getElementById('posture-feedback').textContent =
+                `Distância Atual: ${posture.distance} cm. Status: ${postureStatusText}`;
+
+            // Verifica se há alguém sentado usando pressão e status
+            const isSeatedText = posture.posture === 'AUSENTE' || posture.pressure < 100 ? 'Ausente' : 'SIM';
+            document.getElementById('is-seated').textContent = isSeatedText;
+            document.getElementById('pressure-feedback').textContent =
+                isSeatedText === 'SIM'
+                ? `Pessoa detectada. Valor de Pressão: ${posture.pressure}`
+                : `Ninguém na cadeira. Valor de Pressão: ${posture.pressure}`;
+
+            // Luminosidade ADC
+            document.getElementById('luminosity-status').textContent = `${luminosity.luminosity} ADC`;
+
+            // Mensagem complementar de luminosidade
+            let luminosityActionFeedback;
+            if (luminosity.action === 'DESLIGOU_AUTOMATICO') {
+                luminosityActionFeedback = `Ambiente claro. LEDs desligados automaticamente.`;
+            } else if (luminosity.action === 'MANUAL') {
+                luminosityActionFeedback = `LEDs controlados manualmente.`;
+            } else {
+                luminosityActionFeedback = `Valor de luminosidade: ${luminosity.luminosity}.`;
+            }
+            document.getElementById('luminosity-feedback').textContent = luminosityActionFeedback;
+
+            // Estado dos LEDs
+            document.getElementById('led-status').textContent = luminosity.led_status;
+        }
+
+        // Cria os gráficos na inicialização
+        function initializeCharts() {
+            // Gráfico da distância
+            const ctxDistance = document.getElementById('distanceChart').getContext('2d');
+            distanceChart = new Chart(ctxDistance, {
+                type: 'line',
+                data: { labels: [], datasets: [{ label: 'Distância (cm)', data: [], borderColor: 'rgb(75, 192, 192)', tension: 0.1 }] },
+                options: { responsive: true }
+            });
+
+            // Gráfico da pressão
+            const ctxPressure = document.getElementById('pressureChart').getContext('2d');
+            pressureChart = new Chart(ctxPressure, {
+                type: 'line',
+                data: { labels: [], datasets: [{ label: 'Pressão (ADC)', data: [], borderColor: 'rgb(255, 99, 132)', tension: 0.1 }] },
+                options: { responsive: true }
+            });
+
+            // Gráfico da luminosidade
+            const ctxLuminosity = document.getElementById('luminosityChart').getContext('2d');
+            luminosityChart = new Chart(ctxLuminosity, {
+                type: 'line',
+                data: { labels: [], datasets: [{ label: 'Luminosidade (ADC)', data: [], borderColor: 'rgb(255, 205, 86)', tension: 0.1 }] },
+                options: { responsive: true }
+            });
+        }
+
+        // Atualiza os gráficos com o histórico vindo do Flask
+        function updateCharts(history) {
+            distanceChart.data.labels = history.distance.map(item => item.time);
+            distanceChart.data.datasets[0].data = history.distance.map(item => item.value);
+            distanceChart.update();
+
+            pressureChart.data.labels = history.pressure.map(item => item.time);
+            pressureChart.data.datasets[0].data = history.pressure.map(item => item.value);
+            pressureChart.update();
+
+            luminosityChart.data.labels = history.luminosity.map(item => item.time);
+            luminosityChart.data.datasets[0].data = history.luminosity.map(item => item.value);
+            luminosityChart.update();
+        }
+
+        // Envia comando para o Flask -> MQTT -> ESP32
+        function controlLed(action) {
+            fetch(`/control_led/${action}`)
+                .then(response => response.json())
+                .then(result => {
+                    alert(result.message);
+                    fetchData(); // Atualiza depois do comando
+                })
+                .catch(error => console.error('Erro ao enviar comando:', error));
+        }
+
+        // Inicializa os gráficos e começa o ciclo de atualização
+        document.addEventListener('DOMContentLoaded', () => {
+            initializeCharts();
+            fetchData();
+            setInterval(fetchData, 2000); // Atualiza a cada 2s
+        });
+    </script>
+</body>
+</html>
